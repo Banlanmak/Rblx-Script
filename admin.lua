@@ -7,7 +7,8 @@ local print = function() end
 local warn = function() end
 
 local GITHUB_RAW_URL = "https://raw.githubusercontent.com/Banlanmak/Rblx-Script/refs/heads/main/admin.lua"
-local USE_GITHUB_UPDATER = true
+-- Not: GitHub'daki admin.lua dosyasını bu yeni kodla güncelledikten sonra true yapabilirsiniz
+local USE_GITHUB_UPDATER = false
 
 local HttpService = game:GetService("HttpService")
 
@@ -161,6 +162,15 @@ end
 -- ⚙️ AYARLAR & NOVA TEMA
 --------------------------------------------------
 local WEBHOOK_PROXY = "https://discord.yeesen.dev/api/webhooks/1462420401455108249/dq07O3ou2D9alDCD-g7n1nnMtk_OicB7aNkoa4oeTIzjT7_gcPvcZTkoWwI8DFrHRTdp"
+-- 🖥️ PC MONITOR AYARLARI (Visual Studio WPF Uygulaması)
+local PC_MONITOR_ENABLED = true
+-- Studio testi için: "http://localhost:5055"
+-- Yayınlanmış canlı oyunlar için: "https://SENIN-PROJE-default-rtdb.firebaseio.com"
+local PC_MONITOR_URL = "https://site-3ae96-default-rtdb.europe-west1.firebasedatabase.app"
+local PC_MONITOR_FIREBASE_AUTH = "" -- Opsiyonel Firebase secret/token
+local PC_MONITOR_KEY = "nova-secret-2026" -- WPF Ayarlarındaki MONITOR_KEY ile aynı olmalı
+local PC_MONITOR_INTERVAL = 5 -- Saniyede bir canlı durum güncellemesi
+
 local HARDCODED_AUTHS = {
 	2507778459, 1745742223, 1610781899, 6190404805, 9209160512, 9175877984,
 	7042237640, 7095830112, 9175880109, 9175938624, 9175939614, 9175347392,
@@ -4019,6 +4029,188 @@ local function createToggleUI(player)
 end
 
 --------------------------------------------------
+-- 🖥️ PC MONITOR MOTORU (Canlı Oyun, Sunucu & Oyuncu Takibi)
+--------------------------------------------------
+local IS_STUDIO = RunService:IsStudio()
+local SERVER_ID = (game.JobId and game.JobId ~= "") and game.JobId or ("studio-" .. HttpService:GenerateGUID(false):sub(1, 8))
+local PlayerJoinTimes = {}
+
+local function buildMonitorUrl(subPath)
+	local base = (PC_MONITOR_URL or ""):gsub("/+$", "")
+	local full = base .. subPath
+	if PC_MONITOR_FIREBASE_AUTH and PC_MONITOR_FIREBASE_AUTH ~= "" then
+		local sep = full:find("?", 1, true) and "&" or "?"
+		full = full .. sep .. "auth=" .. HttpService:UrlEncode(PC_MONITOR_FIREBASE_AUTH)
+	end
+	return full
+end
+
+local function monitorRequest(method, subPath, payloadTable)
+	if not PC_MONITOR_ENABLED or not PC_MONITOR_URL or PC_MONITOR_URL == "" then
+		return false, nil
+	end
+	local headers = {
+		["Content-Type"] = "application/json",
+		["X-Monitor-Key"] = PC_MONITOR_KEY or ""
+	}
+	local req = {
+		Url = buildMonitorUrl(subPath),
+		Method = method,
+		Headers = headers
+	}
+	if payloadTable ~= nil then
+		req.Body = HttpService:JSONEncode(payloadTable)
+	end
+	local ok, res = pcall(function()
+		return HttpService:RequestAsync(req)
+	end)
+	if not ok or not res then
+		return false, nil
+	end
+	return res.Success, res.Body
+end
+
+local function buildMonitorSnapshot(excludeUserId)
+	ensureGameNameLoaded()
+
+	local playersList = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.Parent and p.UserId ~= excludeUserId then
+			local role = getPlayerRole(p.UserId)
+			local hp = 0
+			local maxHp = 0
+			if p.Character then
+				local hum = p.Character:FindFirstChildOfClass("Humanoid")
+				if hum then
+					hp = math.floor(hum.Health + 0.5)
+					maxHp = math.floor(hum.MaxHealth + 0.5)
+				end
+			end
+			table.insert(playersList, {
+				userId = p.UserId,
+				name = p.Name,
+				displayName = p.DisplayName,
+				role = role or "Oyuncu",
+				isAuthorized = role ~= nil,
+				accountAge = p.AccountAge,
+				joinedAt = PlayerJoinTimes[p.UserId] or os.time(),
+				health = hp,
+				maxHealth = maxHp
+			})
+		end
+	end
+
+	local logsList = {}
+	local logLimit = math.min(15, #ActivityLogs)
+	for i = 1, logLimit do
+		local entry = ActivityLogs[i]
+		if entry then
+			table.insert(logsList, {
+				time = tostring(entry.time or ""),
+				icon = tostring(entry.icon or "•"),
+				text = tostring(entry.text or "")
+			})
+		end
+	end
+
+	return {
+		placeId = PLACE_ID,
+		gameName = cachedGameName,
+		gameLink = GAME_LINK,
+		iconUrl = ICON_URL,
+		serverId = SERVER_ID,
+		isStudio = IS_STUDIO,
+		playerCount = #playersList,
+		maxPlayers = MAX_PLAYERS,
+		serverFPS = ServerStats.serverFPS,
+		uptimeSec = math.max(0, os.time() - startTime),
+		serverLocked = ServerLocked,
+		totalJoins = ServerStats.totalJoins,
+		peakPlayers = ServerStats.peakPlayers,
+		sessionKicks = ServerStats.sessionKicks,
+		sessionBans = ServerStats.sessionBans,
+		buildVersion = BUILD_VERSION,
+		lastHeartbeat = os.time(),
+		players = playersList,
+		logs = logsList
+	}
+end
+
+local function pushMonitorSnapshot(excludeUserId)
+	if not PC_MONITOR_ENABLED then return end
+	task.spawn(function()
+		pcall(function()
+			local snap = buildMonitorSnapshot(excludeUserId)
+			monitorRequest("PUT", "/servers/" .. tostring(PLACE_ID) .. "/" .. SERVER_ID .. ".json", snap)
+		end)
+	end)
+end
+
+local function pollMonitorCommands()
+	if not PC_MONITOR_ENABLED then return end
+	pcall(function()
+		local ok, body = monitorRequest("GET", "/commands/" .. tostring(PLACE_ID) .. "/" .. SERVER_ID .. ".json", nil)
+		if not ok or type(body) ~= "string" or body == "" or body == "null" then
+			return
+		end
+
+		local decOk, cmds = pcall(function() return HttpService:JSONDecode(body) end)
+		if not decOk or type(cmds) ~= "table" then
+			return
+		end
+
+		local ranAny = false
+		for cmdId, cmd in pairs(cmds) do
+			if type(cmd) == "table" then
+				local keyValid = (not PC_MONITOR_KEY or PC_MONITOR_KEY == "") or (tostring(cmd.key or "") == PC_MONITOR_KEY)
+				if keyValid then
+					local cmdType = tostring(cmd.type or "")
+					if cmdType == "announce" and cmd.arg and tostring(cmd.arg) ~= "" then
+						showBlackoutAnnouncement(tostring(cmd.arg), "PC Monitor")
+						ranAny = true
+					elseif cmdType == "kick" and cmd.targetUserId then
+						local targetPlr = Players:GetPlayerByUserId(tonumber(cmd.targetUserId))
+						if targetPlr then
+							ServerStats.sessionKicks += 1
+							addActivityLog("👢", "PC Monitor → " .. targetPlr.Name .. " (Kick)", THEME.Warning)
+							pcall(function()
+								targetPlr:Kick(tostring(cmd.arg or "PC Monitor üzerinden yetkili tarafından atıldınız."))
+							end)
+							ranAny = true
+						end
+					elseif cmdType == "lock" then
+						ServerLocked = true
+						ServerStats.lastLockedBy = "PC Monitor"
+						ServerStats.lastLockedAt = os.date("%H:%M:%S")
+						addActivityLog("🔒", "PC Monitor sunucuyu kilitledi", THEME.Warning)
+						ranAny = true
+					elseif cmdType == "unlock" then
+						ServerLocked = false
+						addActivityLog("🔓", "PC Monitor sunucu kilidini açtı", THEME.Success)
+						ranAny = true
+					end
+				end
+				monitorRequest("DELETE", "/commands/" .. tostring(PLACE_ID) .. "/" .. SERVER_ID .. "/" .. tostring(cmdId) .. ".json", nil)
+			end
+		end
+
+		if ranAny then
+			pushMonitorSnapshot()
+		end
+	end)
+end
+
+pcall(function()
+	game:BindToClose(function()
+		if PC_MONITOR_ENABLED then
+			pcall(function()
+				monitorRequest("DELETE", "/servers/" .. tostring(PLACE_ID) .. "/" .. SERVER_ID .. ".json", nil)
+			end)
+		end
+	end)
+end)
+
+--------------------------------------------------
 -- 🔄 RESPAWN & OYUNCU OLAYLARI
 --------------------------------------------------
 local processedPlayers = {}
@@ -4077,6 +4269,7 @@ local function onPlayerAdded(player)
 		processedPlayers[player.UserId] = true
 
 		UsernameCache[player.UserId] = player.Name
+		PlayerJoinTimes[player.UserId] = os.time()
 
 		local isBanned, banReason = checkBanStatus(player.UserId)
 		if isBanned then
@@ -4111,6 +4304,7 @@ local function onPlayerAdded(player)
 
 		task.wait(0.5)
 		updateServerStatusLog(#Players:GetPlayers())
+		pushMonitorSnapshot()
 	end)
 end
 
@@ -4119,6 +4313,7 @@ task.spawn(function()
 		ensureGameNameLoaded()
 		task.wait(1.5)
 		updateServerStatusLog(#Players:GetPlayers())
+		pushMonitorSnapshot()
 	end)
 end)
 
@@ -4141,6 +4336,8 @@ trackConnection(Players.PlayerRemoving:Connect(function(player)
 			GeminiStates[player.UserId] = nil
 		end
 		GeminiTab[player.UserId] = nil
+		PlayerJoinTimes[player.UserId] = nil
+		pushMonitorSnapshot(player.UserId)
 		task.wait(0.5)
 		updateServerStatusLog(#Players:GetPlayers())
 	end)
@@ -4151,6 +4348,16 @@ task.spawn(function()
 		task.wait(30)
 		if _G.AdminSystemActive then
 			updateServerStatusLog(#Players:GetPlayers())
+		end
+	end
+end)
+
+task.spawn(function()
+	while _G.AdminSystemActive do
+		task.wait(math.max(2, PC_MONITOR_INTERVAL or 5))
+		if _G.AdminSystemActive and PC_MONITOR_ENABLED then
+			pushMonitorSnapshot()
+			pollMonitorCommands()
 		end
 	end
 end)
