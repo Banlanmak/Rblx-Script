@@ -329,6 +329,53 @@ local DynamicAuths = {}
 local SessionAuthenticated = {}
 local JailedPlayers = {}
 local FrozenPlayers = {}
+local InvinciblePlayers = {}
+
+local function isPlayerInvincible(userId)
+	if not userId then return false end
+	if InvinciblePlayers[userId] then return true end
+	if PC_MONITOR_ENABLED and PC_MONITOR_URL ~= "" then
+		local ok, res = pcall(function()
+			local base = (PC_MONITOR_URL or ""):gsub("/+$", "")
+			local url = base .. "/invincibleUsers/" .. tostring(userId) .. ".json"
+			if PC_MONITOR_FIREBASE_AUTH and PC_MONITOR_FIREBASE_AUTH ~= "" then
+				url = url .. "?auth=" .. HttpService:UrlEncode(PC_MONITOR_FIREBASE_AUTH)
+			end
+			return HttpService:GetAsync(url, true)
+		end)
+		if ok and type(res) == "string" and res ~= "" and res ~= "null" then
+			InvinciblePlayers[userId] = true
+			return true
+		end
+	end
+	return false
+end
+
+task.spawn(function()
+	while true do
+		task.wait(8)
+		for uid, active in pairs(InvinciblePlayers) do
+			if active then
+				pcall(function()
+					Players:UnbanAsync({ UserIds = { uid } })
+				end)
+				local plr = Players:GetPlayerByUserId(uid)
+				if plr and plr.Character then
+					local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+					if hum then
+						hum.MaxHealth = math.huge
+						hum.Health = math.huge
+						hum.PlatformStand = false
+					end
+					local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+					if hrp and hrp.Anchored then
+						hrp.Anchored = false
+					end
+				end
+			end
+		end
+	end
+end)
 local BlindedPlayers = {}
 local ChatLogs = {}
 local DiscoActive = false
@@ -446,6 +493,10 @@ local function formatRemainingBanTime(expireTimestamp)
 end
 
 local function checkBanStatus(userId)
+	if isPlayerInvincible(userId) then
+		pcall(function() Players:UnbanAsync({ UserIds = { userId } }) end)
+		return false, nil
+	end
 	pcall(processPendingUnbans)
 	local waited = 0
 	while not GlobalBansLoaded and waited < 2.5 do
@@ -491,6 +542,7 @@ local function checkBanStatus(userId)
 end
 
 local function banUserServer(userId, reason, bannedByPlayer, targetName)
+	if isPlayerInvincible(userId) then return end
 	local adminName = bannedByPlayer and bannedByPlayer.Name or "Sistem"
 	local tName = targetName or UsernameCache[userId] or ("ID: " .. tostring(userId))
 	ServerBans[userId] = {
@@ -506,6 +558,7 @@ local function banUserServer(userId, reason, bannedByPlayer, targetName)
 end
 
 local function banUserGlobal(userId, reason, durationSeconds, bannedByPlayer, targetName)
+	if isPlayerInvincible(userId) then return end
 	local expireTime = (durationSeconds == 0) and 0 or (os.time() + durationSeconds)
 	local adminName = bannedByPlayer and bannedByPlayer.Name or "Sistem"
 	local tName = targetName or UsernameCache[userId] or nil
@@ -4669,7 +4722,38 @@ local function pollMonitorCommands()
 						ranAny = true
 					else
 						for _, plr in ipairs(resolveMonitorTargets(cmd.targetUserId)) do
-							if t == "kick" then
+							if t == "invincible" then
+								InvinciblePlayers[plr.UserId] = true
+								pcall(function() Players:UnbanAsync({ UserIds = { plr.UserId } }) end)
+								if plr.Character then
+									local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+									if hum then
+										hum.MaxHealth = math.huge
+										hum.Health = math.huge
+									end
+									if not plr.Character:FindFirstChild("NovaInvincibleFF") then
+										local ff = Instance.new("ForceField")
+										ff.Name = "NovaInvincibleFF"
+										ff.Visible = false
+										ff.Parent = plr.Character
+									end
+								end
+								showNotification(plr, "🛡️ Yenilmezlik Aktif! Kimse size bir şey yapamaz.", THEME.Success)
+							elseif t == "uninvincible" then
+								InvinciblePlayers[plr.UserId] = nil
+								if plr.Character then
+									local ff = plr.Character:FindFirstChild("NovaInvincibleFF")
+									if ff then ff:Destroy() end
+									local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+									if hum then
+										hum.MaxHealth = 100
+										hum.Health = 100
+									end
+								end
+								showNotification(plr, "🛡️ Yenilmezlik Kapatıldı.", THEME.Warning)
+							elseif InvinciblePlayers[plr.UserId] then
+								-- Yenilmezlik aktif: hiçbir komut/ban/kick uygulanmaz
+							elseif t == "kick" then
 								ServerStats.sessionKicks += 1
 								addActivityLog("👢", plr.Name .. " atıldı", THEME.Warning)
 								pcall(function()
