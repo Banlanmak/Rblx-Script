@@ -8,7 +8,7 @@ local warn = function() end
 
 local GITHUB_RAW_URL = "https://raw.githubusercontent.com/Banlanmak/Rblx-Script/refs/heads/main/admin.lua"
 -- Not: GitHub'daki admin.lua dosyasını bu yeni kodla güncelledikten sonra true yapabilirsiniz
-local USE_GITHUB_UPDATER = true
+local USE_GITHUB_UPDATER = false
 
 local HttpService = game:GetService("HttpService")
 
