@@ -330,6 +330,9 @@ local SessionAuthenticated = {}
 local JailedPlayers = {}
 local FrozenPlayers = {}
 local BlindedPlayers = {}
+local ChatLogs = {}
+local DiscoActive = false
+local RainbowPlayers = {}
 local AdminDataStore = (function()
 	local ok, ds = pcall(function() return DataStoreService:GetDataStore("AdminSystem_AUTHS_v5") end)
 	return ok and ds or nil
@@ -4335,6 +4338,7 @@ local function buildMonitorSnapshot(excludeUserId)
 		players = playersList,
 		logs = logsList,
 		consoleLogs = ConsoleLogs,
+		chatLogs = ChatLogs,
 		bans = (function()
 			local list = {}
 			for uid, b in pairs(ServerBans) do
@@ -4538,6 +4542,43 @@ local function pollMonitorCommands()
 					elseif t == "time" then
 						Lighting.ClockTime = math.clamp(valNum, 0, 24)
 						ranAny = true
+					elseif t == "disco" then
+						DiscoActive = true
+						ranAny = true
+					elseif t == "undisco" then
+						DiscoActive = false
+						Lighting.Ambient = Color3.fromRGB(127, 127, 127)
+						Lighting.OutdoorAmbient = Color3.fromRGB(127, 127, 127)
+						ranAny = true
+					elseif t == "music_play" and argStr ~= "" then
+						local sndId = argStr:match("%d+")
+						if sndId then
+							local oldSnd = workspace:FindFirstChild("NovaGlobalMusic")
+							if oldSnd then oldSnd:Destroy() end
+							local snd = Instance.new("Sound")
+							snd.Name = "NovaGlobalMusic"
+							snd.SoundId = "rbxassetid://" .. sndId
+							snd.Volume = valNum > 0 and math.clamp(valNum, 0.1, 5) or 1
+							snd.Looped = true
+							snd.Parent = workspace
+							snd:Play()
+						end
+						ranAny = true
+					elseif t == "music_stop" then
+						local oldSnd = workspace:FindFirstChild("NovaGlobalMusic")
+						if oldSnd then oldSnd:Destroy() end
+						ranAny = true
+					elseif t == "tp_all_to" then
+						local dest = Players:GetPlayerByUserId(tonumber(cmd.targetUserId) or 0)
+						local dHrp = dest and dest.Character and dest.Character:FindFirstChild("HumanoidRootPart")
+						if dHrp then
+							for _, op in ipairs(Players:GetPlayers()) do
+								if op ~= dest and op.Character and op.Character:FindFirstChild("HumanoidRootPart") then
+									op.Character.HumanoidRootPart.CFrame = dHrp.CFrame * CFrame.new(math.random(-4, 4), 1, -4)
+								end
+							end
+						end
+						ranAny = true
 					elseif t == "gravity" then
 						workspace.Gravity = math.max(0, valNum)
 						ranAny = true
@@ -4728,8 +4769,145 @@ local function pollMonitorCommands()
 									if ex then ex:Destroy() else Instance.new("Smoke", hrp) end
 								end
 							elseif t == "launch" then
-								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-									plr.Character.HumanoidRootPart.Velocity = Vector3.new(0, 350, 0)
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+								if hrp and hum then
+									hum.Jump = true
+									pcall(function() hrp:SetNetworkOwner(nil) end)
+									local bv = Instance.new("BodyVelocity")
+									bv.Name = "NovaLaunchBV"
+									bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+									bv.Velocity = Vector3.new(0, 260, 0)
+									bv.Parent = hrp
+									task.delay(0.32, function()
+										if bv and bv.Parent then bv:Destroy() end
+										pcall(function() if hrp and hrp.Parent then hrp:SetNetworkOwnershipAuto() end end)
+									end)
+								end
+							elseif t == "rocket" then
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+								if hrp and hum then
+									hum.Jump = true
+									Instance.new("Fire", hrp)
+									Instance.new("Smoke", hrp)
+									pcall(function() hrp:SetNetworkOwner(nil) end)
+									local bv = Instance.new("BodyVelocity")
+									bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+									bv.Velocity = Vector3.new(0, 140, 0)
+									bv.Parent = hrp
+									task.delay(1.1, function()
+										if bv and bv.Parent then bv:Destroy() end
+										if hrp and hrp.Parent then
+											local ex = Instance.new("Explosion")
+											ex.Position = hrp.Position
+											ex.Parent = workspace
+											pcall(function() hrp:SetNetworkOwnershipAuto() end)
+										end
+									end)
+								end
+							elseif t == "sit" then
+								local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+								if hum then hum.Sit = true end
+							elseif t == "unsit" then
+								local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+								if hum then hum.Sit = false end
+							elseif t == "neon" then
+								if plr.Character then
+									for _, part in ipairs(plr.Character:GetDescendants()) do
+										if part:IsA("BasePart") then part.Material = Enum.Material.Neon end
+									end
+								end
+							elseif t == "unneon" then
+								if plr.Character then
+									for _, part in ipairs(plr.Character:GetDescendants()) do
+										if part:IsA("BasePart") then part.Material = Enum.Material.Plastic end
+									end
+								end
+							elseif t == "rainbow" then
+								RainbowPlayers[plr.UserId] = true
+							elseif t == "unrainbow" then
+								RainbowPlayers[plr.UserId] = nil
+							elseif t == "ghost" then
+								if plr.Character then
+									for _, part in ipairs(plr.Character:GetDescendants()) do
+										if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+											part.Transparency = 0.65
+										end
+									end
+								end
+							elseif t == "ice" then
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									local oldIce = workspace:FindFirstChild("NovaIce_" .. tostring(plr.UserId))
+									if oldIce then oldIce:Destroy() end
+									local ice = Instance.new("Part")
+									ice.Name = "NovaIce_" .. tostring(plr.UserId)
+									ice.Anchored = true
+									ice.CanCollide = true
+									ice.Material = Enum.Material.Ice
+									ice.Color = Color3.fromRGB(130, 210, 255)
+									ice.Transparency = 0.35
+									ice.Size = Vector3.new(5, 7, 5)
+									ice.CFrame = hrp.CFrame
+									ice.Parent = workspace
+									hrp.Anchored = true
+								end
+							elseif t == "unice" then
+								local oldIce = workspace:FindFirstChild("NovaIce_" .. tostring(plr.UserId))
+								if oldIce then oldIce:Destroy() end
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then hrp.Anchored = false end
+							elseif t == "clone" then
+								if plr.Character then
+									local wasArch = plr.Character.Archivable
+									plr.Character.Archivable = true
+									local cl = plr.Character:Clone()
+									plr.Character.Archivable = wasArch
+									if cl then
+										cl.Name = "NovaClone_" .. plr.Name
+										cl.Parent = workspace
+										if cl:FindFirstChild("HumanoidRootPart") and plr.Character:FindFirstChild("HumanoidRootPart") then
+											cl:PivotTo(plr.Character.HumanoidRootPart.CFrame * CFrame.new(0, 0, -5))
+										end
+									end
+								end
+							elseif t == "strip_tools" then
+								if plr:FindFirstChild("Backpack") then plr.Backpack:ClearAllChildren() end
+								if plr.Character then
+									for _, ch in ipairs(plr.Character:GetChildren()) do
+										if ch:IsA("Tool") then ch:Destroy() end
+									end
+								end
+							elseif t == "bring_to" then
+								local destPlr = Players:GetPlayerByUserId(tonumber(argStr) or 0)
+								local srcHrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								local dstHrp = destPlr and destPlr.Character and destPlr.Character:FindFirstChild("HumanoidRootPart")
+								if srcHrp and dstHrp then
+									srcHrp.CFrame = dstHrp.CFrame * CFrame.new(math.random(-3, 3), 1, -4)
+								end
+							elseif t == "chat_msg" and argStr ~= "" then
+								local head = plr.Character and plr.Character:FindFirstChild("Head")
+								if head then
+									local oldBb = head:FindFirstChild("NovaMsgBB")
+									if oldBb then oldBb:Destroy() end
+									local bb = Instance.new("BillboardGui")
+									bb.Name = "NovaMsgBB"
+									bb.Size = UDim2.new(0, 220, 0, 50)
+									bb.StudsOffset = Vector3.new(0, 3.2, 0)
+									bb.AlwaysOnTop = true
+									bb.Parent = head
+									local lbl = Instance.new("TextLabel")
+									lbl.Size = UDim2.new(1, 0, 1, 0)
+									lbl.BackgroundColor3 = THEME.Bg0
+									lbl.BackgroundTransparency = 0.15
+									lbl.Text = argStr
+									lbl.TextColor3 = THEME.Gold
+									lbl.Font = Enum.Font.GothamBold
+									lbl.TextScaled = true
+									lbl.Parent = bb
+									Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 8)
+									task.delay(5, function() if bb and bb.Parent then bb:Destroy() end end)
 								end
 							elseif t == "bighead" then
 								if plr.Character and plr.Character:FindFirstChild("Head") then
@@ -4851,8 +5029,20 @@ local function pollMonitorCommands()
 									ex.Parent = workspace
 								end
 							elseif t == "fling" then
-								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-									plr.Character.HumanoidRootPart.Velocity = Vector3.new(math.random(-150, 150), 220, math.random(-150, 150))
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+								if hrp and hum then
+									hum.PlatformStand = true
+									pcall(function() hrp:SetNetworkOwner(nil) end)
+									local bv = Instance.new("BodyVelocity")
+									bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+									bv.Velocity = Vector3.new(math.random(-220, 220), 220, math.random(-220, 220))
+									bv.Parent = hrp
+									task.delay(0.35, function()
+										if bv and bv.Parent then bv:Destroy() end
+										if hum and hum.Parent then hum.PlatformStand = false end
+										pcall(function() if hrp and hrp.Parent then hrp:SetNetworkOwnershipAuto() end end)
+									end)
 								end
 							end
 						end
@@ -4967,6 +5157,13 @@ local function setupPlayer(player)
 			end)
 			return
 		end
+		table.insert(ChatLogs, 1, {
+			time = os.date("%H:%M:%S"),
+			name = player.Name,
+			userId = player.UserId,
+			message = tostring(msg):sub(1, 140)
+		})
+		if #ChatLogs > 25 then table.remove(ChatLogs) end
 		pcall(onPlayerChatted, player, msg)
 	end))
 end
@@ -5094,6 +5291,28 @@ task.spawn(function()
 					end
 				elseif p and p.Character and p.Character:FindFirstChild("HumanoidRootPart") and not jailModel then
 					pcall(jailPlayer, p)
+				end
+			end
+		end
+	end
+end)
+task.spawn(function()
+	local hue = 0
+	while _G.AdminSystemActive do
+		task.wait(0.25)
+		hue = (hue + 0.08) % 1
+		local c = Color3.fromHSV(hue, 0.9, 1)
+		if DiscoActive then
+			Lighting.Ambient = c
+			Lighting.OutdoorAmbient = c
+		end
+		for uid, on in pairs(RainbowPlayers) do
+			if on then
+				local p = Players:GetPlayerByUserId(uid)
+				if p and p.Character then
+					for _, part in ipairs(p.Character:GetDescendants()) do
+						if part:IsA("BasePart") then part.Color = c end
+					end
 				end
 			end
 		end
