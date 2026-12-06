@@ -1,7 +1,7 @@
 -- ============================================================
 -- 🌐 Roblox Studio API
 -- ============================================================
--- This script is made by @grandeveloper1
+-- This script is made by @grandeveloper
 -- 
 local print = function() end
 local warn = function() end
