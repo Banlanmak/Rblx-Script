@@ -2511,8 +2511,8 @@ _G.__adminCreateBanList = createBanListGUI
 --------------------------------------------------
 -- 🖥️ NOVA V18.2 ANA PANELİ (820 x 540 • Sunucu Durumu Dashboard Dahil)
 --------------------------------------------------
-local MENU_WIDTH = 560
-local MENU_HEIGHT = 380
+local MENU_WIDTH = 820
+local MENU_HEIGHT = 540
 
 local function syncToggleVisual(player, isOpen)
 	local pg = player:FindFirstChild("PlayerGui")
