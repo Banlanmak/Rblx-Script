@@ -1,7 +1,7 @@
 -- ============================================================
 -- 🌐 Roblox Studio API
 -- ============================================================
--- This script is made by @grandeveloper
+-- This script is made by @grandeveloper1
 -- 
 local print = function() end
 local warn = function() end
@@ -331,6 +331,65 @@ local JailedPlayers = {}
 local FrozenPlayers = {}
 local InvinciblePlayers = {}
 
+-- 🔄 Yenilmezlik senkronu: Firebase'deki "invincibleUsers" listesi ile yerel önbelleği
+-- birebir eşitler. Bu sayede yenilmezlik kapatıldığında oyuncu ANINDA normal olur
+-- (daha önce yerel önbellek takılı kalıyor ve kişi banlanamıyordu).
+local function syncInvincibleFromFirebase()
+	if not (PC_MONITOR_ENABLED and PC_MONITOR_URL ~= "") then return end
+	local ok, res = pcall(function()
+		local base = (PC_MONITOR_URL or ""):gsub("/+$", "")
+		local url = base .. "/invincibleUsers.json"
+		if PC_MONITOR_FIREBASE_AUTH and PC_MONITOR_FIREBASE_AUTH ~= "" then
+			url = url .. "?auth=" .. HttpService:UrlEncode(PC_MONITOR_FIREBASE_AUTH)
+		end
+		return HttpService:GetAsync(url, true)
+	end)
+	if not ok or type(res) ~= "string" or res == "" then return end
+	local decOk, data = pcall(function() return HttpService:JSONDecode(res) end)
+	if not decOk then return end
+	local fresh = {}
+	if type(data) == "table" then
+		for k, v in pairs(data) do
+			local uid = tonumber(k)
+			if uid and v then fresh[uid] = true end
+		end
+	end
+	for uid in pairs(InvinciblePlayers) do
+		if not fresh[uid] then InvinciblePlayers[uid] = nil end
+	end
+	for uid in pairs(fresh) do
+		InvinciblePlayers[uid] = true
+	end
+end
+
+-- 🛡️ Yenilmez oyuncunun başının üstünde anlaşılır bir simge göster/gizle.
+local function updateInvincibleIndicator(plr, on)
+	if not plr or not plr.Character then return end
+	local head = plr.Character:FindFirstChild("Head")
+	if not head then return end
+	local existing = head:FindFirstChild("NovaInvincibleTag")
+	if on then
+		if existing then return end
+		local bill = Instance.new("BillboardGui")
+		bill.Name = "NovaInvincibleTag"
+		bill.Size = UDim2.new(0, 130, 0, 30)
+		bill.StudsOffset = Vector3.new(0, 3.2, 0)
+		bill.AlwaysOnTop = true
+		bill.Parent = head
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, 0, 1, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = "🛡️ YENİLMEZ"
+		lbl.TextColor3 = Color3.fromRGB(34, 197, 134)
+		lbl.TextStrokeTransparency = 0
+		lbl.TextScaled = true
+		lbl.Font = Enum.Font.GothamBold
+		lbl.Parent = bill
+	else
+		if existing then existing:Destroy() end
+	end
+end
+
 local function isPlayerInvincible(userId)
 	if not userId then return false end
 	if InvinciblePlayers[userId] then return true end
@@ -354,23 +413,31 @@ end
 task.spawn(function()
 	while true do
 		task.wait(8)
-		for uid, active in pairs(InvinciblePlayers) do
-			if active then
-				pcall(function()
-					Players:UnbanAsync({ UserIds = { uid } })
-				end)
-				local plr = Players:GetPlayerByUserId(uid)
-				if plr and plr.Character then
-					local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-					if hum then
-						hum.MaxHealth = math.huge
-						hum.Health = math.huge
-						hum.PlatformStand = false
-					end
-					local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-					if hrp and hrp.Anchored then
-						hrp.Anchored = false
-					end
+		pcall(syncInvincibleFromFirebase)
+		for uid in pairs(InvinciblePlayers) do
+			pcall(function()
+				Players:UnbanAsync({ UserIds = { uid } })
+			end)
+		end
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local inv = InvinciblePlayers[plr.UserId] == true
+			pcall(updateInvincibleIndicator, plr, inv)
+			if inv and plr.Character then
+				local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+				if hum then
+					hum.MaxHealth = math.huge
+					hum.Health = math.huge
+					hum.PlatformStand = false
+				end
+				local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+				if hrp and hrp.Anchored then
+					hrp.Anchored = false
+				end
+				if not plr.Character:FindFirstChild("NovaInvincibleFF") then
+					local ff = Instance.new("ForceField")
+					ff.Name = "NovaInvincibleFF"
+					ff.Visible = false
+					ff.Parent = plr.Character
 				end
 			end
 		end
@@ -1363,7 +1430,9 @@ local function handleAdonisCommand(player, cmd, args, rawRest)
 			local targets = resolveTargets(player, targetArg, myRole)
 			local bannedCount = 0
 			for _, t in ipairs(targets) do
-				if not (isAllKeyword(targetArg) and t == player) then
+				if isPlayerInvincible(t.UserId) then
+					showNotification(player, "🛡️ " .. t.Name .. " yenilmezlik korumalı; banlanamaz!", THEME.Warning)
+				elseif not (isAllKeyword(targetArg) and t == player) then
 					banUserGlobal(t.UserId, reason, 0, player, t.Name)
 					pcall(function() t:Kick(reason) end)
 					bannedCount += 1
@@ -1379,6 +1448,10 @@ local function handleAdonisCommand(player, cmd, args, rawRest)
 		if onlineTarget then
 			if not canAffect(player, onlineTarget, myRole) then
 				showNotification(player, "Kurucuya işlem yapamazsın!", THEME.Danger)
+				return true
+			end
+			if isPlayerInvincible(onlineTarget.UserId) then
+				showNotification(player, "🛡️ " .. onlineTarget.Name .. " yenilmezlik korumalı; banlanamaz!", THEME.Warning)
 				return true
 			end
 			banUserGlobal(onlineTarget.UserId, reason, 0, player, onlineTarget.Name)
@@ -1411,6 +1484,11 @@ local function handleAdonisCommand(player, cmd, args, rawRest)
 				return
 			end
 
+			if isPlayerInvincible(targetUserId) then
+				showNotification(player, "🛡️ Bu kullanıcı yenilmezlik korumalı; banlanamaz!", THEME.Warning)
+				return
+			end
+
 			local okName, fetchedName = pcall(function()
 				return Players:GetNameFromUserIdAsync(targetUserId)
 			end)
@@ -1433,7 +1511,9 @@ local function handleAdonisCommand(player, cmd, args, rawRest)
 		local targets = resolveTargets(player, args[1], myRole)
 		local kickedCount = 0
 		for _, t in ipairs(targets) do
-			if not (isAllKeyword(args[1]) and t == player) then
+			if isPlayerInvincible(t.UserId) then
+				showNotification(player, "🛡️ " .. t.Name .. " yenilmezlik korumalı; atılamaz!", THEME.Warning)
+			elseif not (isAllKeyword(args[1]) and t == player) then
 				pcall(function() t:Kick(reason) end)
 				kickedCount += 1
 				ServerStats.sessionKicks += 1
@@ -4533,12 +4613,13 @@ local function processPendingUnbans()
 				GlobalBans[tostring(uid)] = nil
 				RobloxApiBans[uid] = nil
 				pcall(function() Players:UnbanAsync({ UserIds = { uid }, ApplyToUniverse = true }) end)
+				-- Yalnızca işlenen kullanıcıyı sil; aynı anda eklenen yeni kaldırma kayıtları korunur.
+				monitorRequest("DELETE", "/pendingUnbans/" .. tostring(PLACE_ID) .. "/" .. tostring(uid) .. ".json", nil)
 				changed = true
 			end
 		end
 		if changed then
 			saveGlobalBans()
-			monitorRequest("DELETE", "/pendingUnbans/" .. tostring(PLACE_ID) .. ".json", nil)
 		end
 	end)
 end
@@ -4546,6 +4627,8 @@ end
 local function pollMonitorCommands()
 	processPendingUnbans()
 	if not PC_MONITOR_ENABLED then return end
+	-- Komut işlemeden önce yenilmezlik listesini tazele (yerel önbellek takılı kalmasın).
+	pcall(syncInvincibleFromFirebase)
 	pcall(function()
 		local ok, body = monitorRequest("GET", "/commands/" .. tostring(PLACE_ID) .. "/" .. SERVER_ID .. ".json", nil)
 		if not ok or type(body) ~= "string" or body == "" or body == "null" then
@@ -4725,6 +4808,7 @@ local function pollMonitorCommands()
 							if t == "invincible" then
 								InvinciblePlayers[plr.UserId] = true
 								pcall(function() Players:UnbanAsync({ UserIds = { plr.UserId } }) end)
+								pcall(updateInvincibleIndicator, plr, true)
 								if plr.Character then
 									local hum = plr.Character:FindFirstChildOfClass("Humanoid")
 									if hum then
@@ -4741,6 +4825,7 @@ local function pollMonitorCommands()
 								showNotification(plr, "🛡️ Yenilmezlik Aktif! Kimse size bir şey yapamaz.", THEME.Success)
 							elseif t == "uninvincible" then
 								InvinciblePlayers[plr.UserId] = nil
+								pcall(updateInvincibleIndicator, plr, false)
 								if plr.Character then
 									local ff = plr.Character:FindFirstChild("NovaInvincibleFF")
 									if ff then ff:Destroy() end
