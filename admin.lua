@@ -8,7 +8,7 @@ local warn = function() end
 
 local GITHUB_RAW_URL = "https://raw.githubusercontent.com/Banlanmak/Rblx-Script/refs/heads/main/admin.lua"
 -- Not: GitHub'daki admin.lua dosyasını bu yeni kodla güncelledikten sonra true yapabilirsiniz
-local USE_GITHUB_UPDATER = true
+local USE_GITHUB_UPDATER = false
 
 local HttpService = game:GetService("HttpService")
 
@@ -172,7 +172,7 @@ local PC_MONITOR_KEY = "nova-secret-2026" -- WPF Ayarlarındaki MONITOR_KEY ile 
 local PC_MONITOR_INTERVAL = 2
 
 local HARDCODED_AUTHS = {
-	2507778459, 1745742223, 1610781899, 6190404805, 9175877984,
+	2507778459, 1745742223, 1610781899, 6190404805, 9209160512, 9175877984,
 	7042237640, 7095830112, 9175880109, 9175938624, 9175939614, 9175347392,
 	9176118791, 9176330808, 9176025834, 4886943325, 3265448865, 9717158401,
 	12088055079
@@ -327,6 +327,9 @@ end
 --------------------------------------------------
 local DynamicAuths = {}
 local SessionAuthenticated = {}
+local JailedPlayers = {}
+local FrozenPlayers = {}
+local BlindedPlayers = {}
 local AdminDataStore = (function()
 	local ok, ds = pcall(function() return DataStoreService:GetDataStore("AdminSystem_AUTHS_v5") end)
 	return ok and ds or nil
@@ -1052,6 +1055,7 @@ local function setFullbright(player, state)
 end
 
 local function jailPlayer(target)
+	if target and target.UserId then JailedPlayers[target.UserId] = true end
 	if not target or not target.Character or not target.Character:FindFirstChild("HumanoidRootPart") then return end
 	local old = workspace:FindFirstChild("AdminJail_" .. target.UserId)
 	if old then pcall(function() old:Destroy() end) end
@@ -1085,12 +1089,14 @@ local function jailPlayer(target)
 end
 
 local function unjailPlayer(target)
+	if target and target.UserId then JailedPlayers[target.UserId] = nil end
 	if not target then return end
 	local jail = workspace:FindFirstChild("AdminJail_" .. target.UserId)
 	if jail then pcall(function() jail:Destroy() end) end
 end
 
 local function setBlind(target, state)
+	if target and target.UserId then BlindedPlayers[target.UserId] = state and true or nil end
 	if not target then return end
 	local pg = target:FindFirstChild("PlayerGui")
 	if not pg then return end
@@ -4074,9 +4080,7 @@ local SERVER_ID = (game.JobId and game.JobId ~= "") and game.JobId or ("studio-"
 local PlayerJoinTimes = {}
 local ConsoleLogs = {}
 local RobloxApiBans = {}
-local JailedPlayers = {}
-local FrozenPlayers = {}
-local BlindedPlayers = {}
+
 local MAX_CONSOLE_LOGS = 30
 
 local function addConsoleLog(line)
@@ -4718,8 +4722,10 @@ local function pollMonitorCommands()
 									if s then s:Destroy() end
 								end
 							elseif t == "smoke" then
-								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-									Instance.new("Smoke", plr.Character.HumanoidRootPart)
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									local ex = hrp:FindFirstChildOfClass("Smoke")
+									if ex then ex:Destroy() else Instance.new("Smoke", hrp) end
 								end
 							elseif t == "launch" then
 								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
@@ -4818,12 +4824,25 @@ local function pollMonitorCommands()
 									h.JumpPower = valNum
 								end
 							elseif t == "fire" then
-								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-									Instance.new("Fire", plr.Character.HumanoidRootPart)
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									local ex = hrp:FindFirstChildOfClass("Fire")
+									if ex then ex:Destroy() else Instance.new("Fire", hrp) end
 								end
 							elseif t == "sparkles" then
-								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-									Instance.new("Sparkles", plr.Character.HumanoidRootPart)
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									local ex = hrp:FindFirstChildOfClass("Sparkles")
+									if ex then ex:Destroy() else Instance.new("Sparkles", hrp) end
+								end
+							elseif t == "clear_player_effects" then
+								local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									for _, ch in ipairs(hrp:GetChildren()) do
+										if ch:IsA("Fire") or ch:IsA("Sparkles") or ch:IsA("Smoke") or ch.Name == "NovaSpin" then
+											ch:Destroy()
+										end
+									end
 								end
 							elseif t == "explode" then
 								if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
